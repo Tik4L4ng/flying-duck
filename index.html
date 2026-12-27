@@ -629,8 +629,6 @@ function drawSky() {
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, viewW, VIEW_H);
 
-  oval(viewW * 0.8 - camX * 0.05, 100, 46, 46, "#ffe58a");
-
   for (let i = 0; i < 9; i++) {
     const x = i * 330 + 100 - camX * 0.15;
     const y = 85 + (i % 3) * 55;
@@ -638,6 +636,36 @@ function drawSky() {
     oval(x + 38, y - 13, 38, 22, "#ffffff");
     oval(x - 32, y - 8, 32, 17, "#ffffff");
   }
+
+  drawSun(viewW * 0.8 - camX * 0.05, 100);
+}
+
+function drawSun(x, y) {
+  ctx.save();
+  ctx.lineCap = "round";
+
+  // Rays: long and short, all the way around
+  for (let i = 0; i < 12; i++) {
+    const angle = i * Math.PI / 6;
+    const end = i % 2 === 0 ? 78 : 68;
+    line(x + Math.cos(angle) * 56, y + Math.sin(angle) * 56,
+         x + Math.cos(angle) * end, y + Math.sin(angle) * end, "#ffc93c", 7);
+  }
+
+  // Face, cheeks and eyes
+  oval(x, y, 46, 46, "#ffe58a");
+  oval(x - 27, y + 9, 8, 5, "#ffb48a");
+  oval(x + 27, y + 9, 8, 5, "#ffb48a");
+  oval(x - 15, y - 9, 5, 7, "#5b3a1a");
+  oval(x + 15, y - 9, 5, 7, "#5b3a1a");
+
+  // Smile
+  ctx.strokeStyle = "#5b3a1a";
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(x, y + 5, 19, Math.PI * 0.15, Math.PI * 0.85);
+  ctx.stroke();
+  ctx.restore();
 }
 
 function drawHills() {
