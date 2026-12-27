@@ -1,0 +1,855 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flying duck</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #8fcdf0;
+    font-family: "Trebuchet MS", Verdana, sans-serif; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: none; }
+  [hidden] { display: none !important; }
+  #overlay { position: fixed; inset: 0; display: flex; align-items: center;
+    justify-content: center; background: rgba(20, 50, 30, 0.45); }
+  #panel { box-sizing: border-box; width: min(520px, 92vw); max-height: 92vh;
+    overflow: auto; padding: 28px; text-align: center; color: #2b3a24;
+    background: #fffbe9; border: 6px solid #8a5a33; border-radius: 24px; }
+  h1 { margin: 0 0 10px; font-size: 40px; }
+  p { margin: 0 0 18px; font-size: 22px; white-space: pre-line; }
+  input { box-sizing: border-box; width: 100%; margin: 6px 0 14px; padding: 12px;
+    font: inherit; font-size: 24px; text-align: center;
+    border: 3px solid #8a5a33; border-radius: 12px; }
+  button { margin: 6px; padding: 14px 28px; font: inherit; font-size: 24px;
+    font-weight: bold; color: #ffffff; background: #1d7a38; border: 0;
+    border-radius: 14px; cursor: pointer; }
+  button:hover { background: #14592a; }
+  #exitBtn { background: #7a5230; }
+  #musicBtn { position: fixed; left: 10px; bottom: 10px; z-index: 2;
+    padding: 10px 16px; font-size: 18px; }
+  ol { margin: 0 0 18px; padding: 0; list-style: none; font-size: 20px; }
+  li { display: flex; justify-content: space-between; padding: 6px 14px;
+    border-radius: 8px; }
+  li.latest { background: #ffe58a; font-weight: bold; }
+
+  /* Controls and credits: clicks pass through to the game */
+  #info { position: fixed; right: 16px; bottom: 16px; z-index: 2;
+    padding: 8px 14px; text-align: right; font-size: 16px; line-height: 1.5;
+    color: #ffffff; background: rgba(25, 50, 30, 0.75); border-radius: 10px;
+    pointer-events: none; }
+
+  /* Shown only on phone-sized screens */
+  #phoneNote { display: none; position: fixed; inset: 0; z-index: 3;
+    box-sizing: border-box; padding: 24px; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center;
+    color: #2b3a24; background: #fffbe9; }
+  #phoneNote h2 { margin: 0 0 12px; font-size: 32px; }
+  #phoneNote p { font-size: 20px; }
+  #phoneNote small { font-size: 15px; }
+  @media (max-width: 700px), (max-height: 450px) {
+    #phoneNote { display: flex; }
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="overlay">
+  <div id="panel">
+    <h1 id="title"></h1>
+    <p id="message"></p>
+    <form id="nameForm" hidden>
+      <label for="nameInput">Type a nickname:</label>
+      <input id="nameInput" maxlength="12" autocomplete="off">
+      <button type="submit">Save</button>
+    </form>
+    <ol id="ranking" hidden></ol>
+    <button id="playBtn" type="button">Play</button>
+    <button id="exitBtn" type="button" hidden>Exit</button>
+  </div>
+</div>
+
+<button id="musicBtn" type="button" hidden>Music: On</button>
+
+<div id="info">
+  Mouse to aim · Click or Space to fire<br>
+  Made by ro8elle, with help from AI
+</div>
+
+<div id="phoneNote">
+  <h2>Best on a computer</h2>
+  <p>Flying duck needs a mouse and a bigger screen.
+Please open it on a computer to play!</p>
+  <small>Made by ro8elle, with help from AI</small>
+</div>
+
+<script>
+// ---------- SETTINGS (easy to change) ----------
+const VIEW_H = 720;          // the game is always 720 units tall
+const WORLD_W = 3200;        // how wide the farm is
+const FLIGHT_TIME = 2;       // seconds in the air before dropping
+const DROP_SPEED = 900;      // how quickly a clay speeds up as it drops
+const GROUND_Y = 610;        // where clays launch and land
+const BREAK_TIME = 3;        // seconds of rest between rounds
+const VOLUME = 0.5;          // sound volume: 0 is silent, 1 is loudest
+const MUSIC_VOLUME = 0.07;   // music volume: keep it much lower than VOLUME
+const ROUNDS = [
+  { seconds: 45, launchEvery: 2 },
+  { seconds: 30, launchEvery: 1.2 }
+];
+const CLAY_TYPES = [
+  { name: "green", points: 1,  color: "#35b558", dark: "#1d7a38", size: 44, chance: 0.45 },
+  { name: "blue",  points: 5,  color: "#2f7de0", dark: "#1a4f98", size: 32, chance: 0.35 },
+  { name: "red",   points: 10, color: "#e63b35", dark: "#981f1b", size: 22, chance: 0.20 }
+];
+
+// ---------- SCREEN ----------
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+// Same sizes as the phone message in the style section above
+const phoneSize = window.matchMedia("(max-width: 700px), (max-height: 450px)");
+let scale = 1;
+let viewW = 1280;
+
+// ---------- GAME STATE ----------
+// state is one of: "hello", "start", "play", "break", "name", "ranking", "bye"
+let state = "hello";
+let score = 0;
+let round = 0;
+let timeLeft = ROUNDS[0].seconds;
+let breakLeft = 0;
+const mouse = { x: 640, y: 300, inside: false };
+let camX = 0;
+let clays = [];
+let pieces = [];
+let puffs = [];
+let shot = null;
+let launchTimer = 1;
+let lastTime = 0;
+
+function resize() {
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(window.innerWidth * ratio);
+  canvas.height = Math.round(window.innerHeight * ratio);
+  scale = window.innerHeight / VIEW_H;
+  viewW = window.innerWidth / scale;
+  camX = clamp(camX, 0, maxCam());
+}
+
+function clamp(n, low, high) { return Math.max(low, Math.min(high, n)); }
+function rand(low, high) { return low + Math.random() * (high - low); }
+function maxCam() { return Math.max(0, WORLD_W - viewW); }
+
+// ---------- SOUNDS (made by the browser, no files) ----------
+let audio = null;
+
+// Browsers only allow sound after a click, so the buttons call this
+function startAudio() {
+  try {
+    if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === "suspended") audio.resume();
+  } catch (error) {
+    audio = null;            // no sound available: the game still works
+  }
+}
+
+// Plays one note that slides from one pitch to another
+function playNote(shape, fromPitch, toPitch, delay, length, loudness) {
+  if (!audio) return;
+  const start = audio.currentTime + delay;
+  const note = audio.createOscillator();
+  const volume = audio.createGain();
+  note.type = shape;
+  note.frequency.setValueAtTime(fromPitch, start);
+  note.frequency.exponentialRampToValueAtTime(toPitch, start + length);
+  volume.gain.setValueAtTime(0.0001, start);
+  volume.gain.exponentialRampToValueAtTime(loudness * VOLUME, start + 0.01);
+  volume.gain.exponentialRampToValueAtTime(0.0001, start + length);
+  note.connect(volume);
+  volume.connect(audio.destination);
+  note.start(start);
+  note.stop(start + length + 0.02);
+}
+
+function soundShoot() {
+  playNote("triangle", 420, 150, 0, 0.13, 0.35);
+}
+
+function soundHit() {
+  playNote("sine", 660, 660, 0.03, 0.14, 0.5);
+  playNote("sine", 990, 990, 0.12, 0.22, 0.5);
+}
+
+function soundGameOver() {
+  playNote("triangle", 523, 523, 0, 0.25, 0.45);
+  playNote("triangle", 440, 440, 0.22, 0.25, 0.45);
+  playNote("triangle", 349, 349, 0.44, 0.6, 0.45);
+}
+
+// ---------- MUSIC (original tunes, all in C major) ----------
+// Each letter is a note, the number is how high it is, and a dot is a rest.
+// "beat" is the number of seconds per step: a bigger number is slower.
+const SONGS = {
+  welcome: {
+    beat: 0.3,
+    melody: "E5 . G5 . C5 . . .  F5 . A5 . G5 . . .  E5 . D5 . C5 . E5 .  D5 . . . G4 . . . " +
+            "E5 . G5 . C5 . . .  F5 . A5 . G5 . . .  E5 . D5 . B4 . D5 .  C5 . . . . . . .",
+    bass:   "C3 . . . G3 . . .  F3 . . . C3 . . .  C3 . . . A3 . . .  G3 . . . D3 . . . " +
+            "C3 . . . G3 . . .  F3 . . . C3 . . .  G3 . . . D3 . . .  C3 . . . G3 . . ."
+  },
+  play: {
+    beat: 0.22,
+    melody: "C5 . E5 G5 . E5 C5 .  D5 . F5 A5 . F5 D5 .  E5 . G5 . E5 . C5 .  D5 . B4 . G4 . . . " +
+            "C5 . E5 G5 . E5 C5 .  A4 . C5 F5 . C5 A4 .  G4 . B4 . D5 . B4 .  C5 . G4 . C5 . . .",
+    bass:   "C3 . . . G3 . . .  D3 . . . A3 . . .  C3 . . . G3 . . .  G3 . . . D3 . . . " +
+            "C3 . . . G3 . . .  F3 . . . C3 . . .  G3 . . . D3 . . .  C3 . . . G3 . . ."
+  },
+  end: {
+    beat: 0.36,
+    melody: "G5 . E5 . C5 . . .  A5 . F5 . C5 . . .  G5 . E5 . D5 . C5 .  D5 . . . . . . . " +
+            "G5 . E5 . C5 . . .  A5 . F5 . D5 . . .  E5 . D5 . B4 . D5 .  C5 . . . . . . .",
+    bass:   "C3 . . . G3 . . .  F3 . . . C3 . . .  C3 . . . G3 . . .  G3 . . . D3 . . . " +
+            "C3 . . . G3 . . .  F3 . . . D3 . . .  G3 . . . D3 . . .  C3 . . . . . . ."
+  }
+};
+
+// Turns "C5" into a pitch the browser can play, and "." into a rest
+function readNotes(text) {
+  const steps = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  return text.trim().split(/\s+/).map(function (note) {
+    if (note === ".") return 0;
+    const number = 12 * (Number(note[1]) + 1) + steps[note[0]];
+    return 440 * Math.pow(2, (number - 69) / 12);
+  });
+}
+
+for (const name in SONGS) {
+  SONGS[name].melody = readNotes(SONGS[name].melody);
+  SONGS[name].bass = readNotes(SONGS[name].bass);
+}
+
+const musicBtn = document.getElementById("musicBtn");
+let musicOn = true;
+let musicOut = null;         // all music goes through this volume control
+let song = null;
+let songStep = 0;
+let nextNoteTime = 0;
+
+function playSong(name, delay) {
+  if (!audio) return;
+  if (!musicOut) {
+    musicOut = audio.createGain();
+    musicOut.gain.value = musicOn ? MUSIC_VOLUME : 0;
+    musicOut.connect(audio.destination);
+    setInterval(updateMusic, 50);   // started only once
+  }
+  song = SONGS[name];
+  songStep = 0;
+  nextNoteTime = audio.currentTime + delay;
+}
+
+// Gets the next few notes ready just before they are needed
+function updateMusic() {
+  if (!song || audio.state !== "running") return;
+  if (nextNoteTime < audio.currentTime) nextNoteTime = audio.currentTime + 0.05;
+  while (nextNoteTime < audio.currentTime + 0.2) {
+    const high = song.melody[songStep % song.melody.length];
+    const low = song.bass[songStep % song.bass.length];
+    if (high) playMusicNote("sine", high, nextNoteTime, song.beat * 1.8, 1);
+    if (low) playMusicNote("triangle", low, nextNoteTime, song.beat * 3.5, 0.8);
+    nextNoteTime += song.beat;
+    songStep++;
+  }
+}
+
+function playMusicNote(shape, pitch, start, length, loudness) {
+  const note = audio.createOscillator();
+  const volume = audio.createGain();
+  note.type = shape;
+  note.frequency.value = pitch;
+  volume.gain.setValueAtTime(0.0001, start);
+  volume.gain.exponentialRampToValueAtTime(loudness, start + 0.03);
+  volume.gain.exponentialRampToValueAtTime(0.0001, start + length);
+  note.connect(volume);
+  volume.connect(musicOut);
+  note.start(start);
+  note.stop(start + length + 0.02);
+}
+
+musicBtn.addEventListener("click", function () {
+  musicOn = !musicOn;
+  musicBtn.textContent = musicOn ? "Music: On" : "Music: Off";
+  if (musicOut) {
+    musicOut.gain.setTargetAtTime(musicOn ? MUSIC_VOLUME : 0, audio.currentTime, 0.05);
+  }
+  musicBtn.blur();           // so Space keeps firing, not pressing this button
+});
+
+// Be quiet when the player switches to another tab
+document.addEventListener("visibilitychange", function () {
+  if (!audio) return;
+  if (document.hidden) audio.suspend();
+  else audio.resume();
+});
+
+// ---------- RANKING (cleared when the browser closes) ----------
+let ranking = [];
+let latestEntry = null;
+try {
+  const saved = JSON.parse(sessionStorage.getItem("flying-duck-ranking"));
+  if (Array.isArray(saved)) ranking = saved;
+} catch (error) {
+  ranking = [];
+}
+
+function addToRanking(name, points) {
+  latestEntry = { name: name, score: points };
+  ranking.push(latestEntry);
+  ranking.sort(function (a, b) { return b.score - a.score; });
+  try {
+    sessionStorage.setItem("flying-duck-ranking", JSON.stringify(ranking));
+  } catch (error) {
+    // The ranking still works until the page is closed or reloaded
+  }
+}
+
+// ---------- MESSAGE PANEL ----------
+const overlay = document.getElementById("overlay");
+const titleText = document.getElementById("title");
+const messageText = document.getElementById("message");
+const nameForm = document.getElementById("nameForm");
+const nameInput = document.getElementById("nameInput");
+const rankingList = document.getElementById("ranking");
+const playBtn = document.getElementById("playBtn");
+const exitBtn = document.getElementById("exitBtn");
+let panelReadyAt = 0;
+
+function showPanel(options) {
+  titleText.textContent = options.title;
+  messageText.textContent = options.message;
+  nameForm.hidden = !options.form;
+  rankingList.hidden = !options.ranking;
+  playBtn.hidden = !options.play;
+  playBtn.textContent = options.play || "";
+  exitBtn.hidden = !options.exit;
+  if (options.ranking) fillRanking();
+  overlay.hidden = false;
+}
+
+// Ignores leftover fast clicks right after the screen changes
+function panelReady() { return performance.now() >= panelReadyAt; }
+
+function fillRanking() {
+  rankingList.textContent = "";
+  ranking.slice(0, 10).forEach(function (entry, index) {
+    const row = document.createElement("li");
+    const name = document.createElement("span");
+    const points = document.createElement("span");
+    name.textContent = (index + 1) + ". " + entry.name;
+    points.textContent = entry.score;
+    if (entry === latestEntry) row.className = "latest";
+    row.append(name, points);
+    rankingList.append(row);
+  });
+}
+
+// ---------- GAME FLOW ----------
+// The first click unlocks sound, then the welcome screen appears with music
+function showWelcome() {
+  startAudio();
+  state = "start";
+  musicBtn.hidden = false;
+  panelReadyAt = performance.now() + 500;
+  showPanel({ title: "Flying duck",
+    message: "Hit the flying clays!\nGreen 1 · Blue 5 · Red 10", play: "Play" });
+  playSong("welcome", 0.1);
+}
+
+function startGame() {
+  startAudio();
+  score = 0;
+  pieces = [];
+  puffs = [];
+  shot = null;
+  camX = maxCam() / 2;
+  overlay.hidden = true;
+  if (document.activeElement) document.activeElement.blur();
+  playSong("play", 0.3);
+  startRound(0);
+}
+
+function startRound(number) {
+  round = number;
+  timeLeft = ROUNDS[round].seconds;
+  clays = [];
+  launchTimer = 1;           // the first clay comes after 1 second
+  state = "play";
+}
+
+function endRound() {
+  timeLeft = 0;
+  clays = [];
+  if (round < ROUNDS.length - 1) {
+    state = "break";
+    breakLeft = BREAK_TIME;
+  } else {
+    endGame();
+  }
+}
+
+// This runs when the whole game ends. The final score is in "score".
+function endGame() {
+  state = "name";
+  soundGameOver();
+  playSong("end", 1.4);      // waits for the game over sound to finish
+  nameInput.value = "";
+  panelReadyAt = performance.now() + 800;
+  showPanel({ title: "Time's up!", message: "Your score: " + score, form: true });
+  setTimeout(function () {
+    if (state === "name") {
+      nameInput.value = "";
+      nameInput.focus();
+    }
+  }, 800);
+}
+
+nameForm.addEventListener("submit", function (e) {
+  e.preventDefault();
+  if (state !== "name" || !panelReady()) return;
+  addToRanking(nameInput.value.trim() || "Player", score);
+  state = "ranking";
+  showPanel({ title: "Ranking", message: "Your score: " + score,
+    ranking: true, play: "Play again", exit: true });
+});
+
+playBtn.addEventListener("click", function () {
+  if (!panelReady()) return;
+  if (state === "hello") showWelcome();
+  else startGame();
+});
+
+exitBtn.addEventListener("click", function () {
+  state = "bye";
+  showPanel({ title: "Thanks for playing!", message: "See you at the farm!",
+    ranking: true, play: "Play again" });
+});
+
+// ---------- CONTROLS ----------
+window.addEventListener("resize", resize);
+
+function moveMouse(e) {
+  mouse.x = e.clientX / scale;
+  mouse.y = e.clientY / scale;
+  mouse.inside = true;
+}
+
+window.addEventListener("mousemove", moveMouse);
+
+document.documentElement.addEventListener("mouseleave", function () {
+  mouse.inside = false;
+});
+
+canvas.addEventListener("mousedown", function (e) {
+  if (e.button !== 0) return;
+  moveMouse(e);
+  fire();
+});
+
+window.addEventListener("keydown", function (e) {
+  if (e.code === "Space" && (state === "play" || state === "break")) {
+    e.preventDefault();
+    if (!e.repeat) fire();   // holding Space down does not keep firing
+  }
+});
+
+// ---------- CLAYS ----------
+function pickType() {
+  let roll = Math.random();
+  for (const type of CLAY_TYPES) {
+    if (roll < type.chance) return type;
+    roll -= type.chance;
+  }
+  return CLAY_TYPES[0];
+}
+
+function launchClay() {
+  const startX = camX + viewW * rand(0.2, 0.8);
+  let speedX = rand(60, 230) * (Math.random() < 0.5 ? -1 : 1);
+  const endX = startX + speedX * FLIGHT_TIME;
+  if (endX < 80 || endX > WORLD_W - 80) speedX = -speedX;
+  clays.push({
+    type: pickType(),
+    startX: startX,
+    speedX: speedX,
+    height: rand(300, 480),
+    age: 0,
+    x: startX,
+    y: GROUND_Y
+  });
+}
+
+function moveClay(clay, dt) {
+  clay.age += dt;
+  clay.x = clay.startX + clay.speedX * clay.age;
+  if (clay.age <= FLIGHT_TIME) {
+    const left = 1 - clay.age / FLIGHT_TIME;
+    clay.y = GROUND_Y - clay.height * (1 - left * left);
+  } else {
+    const falling = clay.age - FLIGHT_TIME;
+    clay.y = GROUND_Y - clay.height + 0.5 * DROP_SPEED * falling * falling;
+  }
+}
+
+// ---------- FIRING ----------
+function fire() {
+  if (state !== "play" || phoneSize.matches) return;
+  soundShoot();
+  const aimX = mouse.x + camX;
+  const aimY = mouse.y;
+  shot = { x: aimX, y: aimY, life: 0.12 };
+
+  let hit = null;
+  let best = Infinity;
+  for (const clay of clays) {
+    const dx = (aimX - clay.x) / (clay.type.size + 6);
+    const dy = (aimY - clay.y) / (clay.type.size * 0.6 + 6);
+    const distance = dx * dx + dy * dy;
+    if (distance <= 1 && distance < best) {
+      best = distance;
+      hit = clay;
+    }
+  }
+
+  if (hit) {
+    clays = clays.filter(function (clay) { return clay !== hit; });
+    score += hit.type.points;
+    soundHit();
+    breakClay(hit);
+  } else {
+    puffs.push({ x: aimX, y: aimY, life: 0.3 });
+  }
+}
+
+function breakClay(clay) {
+  for (let i = 0; i < 18; i++) {
+    const angle = rand(0, Math.PI * 2);
+    const speed = rand(80, 340);
+    pieces.push({
+      x: clay.x,
+      y: clay.y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 80,
+      size: rand(4, clay.type.size * 0.35),
+      spin: rand(0, 6),
+      color: i % 3 === 0 ? clay.type.dark : clay.type.color,
+      life: 0.8
+    });
+  }
+}
+
+// ---------- UPDATE ----------
+function update(dt) {
+  if (phoneSize.matches) return;   // paused behind the phone message
+  updateEffects(dt);
+
+  if (state === "break") {
+    breakLeft -= dt;
+    if (breakLeft <= 0) startRound(round + 1);
+    return;
+  }
+  if (state !== "play") return;
+
+  timeLeft -= dt;
+  if (timeLeft <= 0) {
+    endRound();
+    return;
+  }
+
+  // Slide the view when aiming near the left or right edge
+  if (mouse.inside) {
+    const edge = viewW * 0.22;
+    let push = 0;
+    if (mouse.x < edge) push = -(edge - mouse.x) / edge;
+    if (mouse.x > viewW - edge) push = (mouse.x - (viewW - edge)) / edge;
+    camX = clamp(camX + clamp(push, -1, 1) * 750 * dt, 0, maxCam());
+  }
+
+  launchTimer -= dt;
+  if (launchTimer <= 0) {
+    launchClay();
+    launchTimer += ROUNDS[round].launchEvery;
+  }
+
+  for (const clay of clays) moveClay(clay, dt);
+  clays = clays.filter(function (clay) {
+    return clay.age <= FLIGHT_TIME || clay.y < GROUND_Y;
+  });
+}
+
+function updateEffects(dt) {
+  for (const p of pieces) {
+    p.vy += 700 * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.spin += 8 * dt;
+    p.life -= dt;
+  }
+  pieces = pieces.filter(function (p) { return p.life > 0; });
+
+  for (const puff of puffs) puff.life -= dt;
+  puffs = puffs.filter(function (puff) { return puff.life > 0; });
+
+  if (shot) {
+    shot.life -= dt;
+    if (shot.life <= 0) shot = null;
+  }
+}
+
+// ---------- DRAWING HELPERS ----------
+function oval(x, y, rx, ry, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function line(x1, y1, x2, y2, color, width) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+}
+
+// ---------- THE FARM ----------
+function drawSky() {
+  const sky = ctx.createLinearGradient(0, 0, 0, 480);
+  sky.addColorStop(0, "#69b7ea");
+  sky.addColorStop(1, "#e3f4fb");
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, viewW, VIEW_H);
+
+  oval(viewW * 0.8 - camX * 0.05, 100, 46, 46, "#ffe58a");
+
+  for (let i = 0; i < 9; i++) {
+    const x = i * 330 + 100 - camX * 0.15;
+    const y = 85 + (i % 3) * 55;
+    oval(x, y, 60, 20, "#ffffff");
+    oval(x + 38, y - 13, 38, 22, "#ffffff");
+    oval(x - 32, y - 8, 32, 17, "#ffffff");
+  }
+}
+
+function drawHills() {
+  ctx.fillStyle = "#8fbf86";
+  ctx.beginPath();
+  ctx.moveTo(0, VIEW_H);
+  for (let x = 0; x <= viewW + 20; x += 20) {
+    ctx.lineTo(x, 430 + Math.sin((x + camX * 0.4) * 0.005) * 38);
+  }
+  ctx.lineTo(viewW + 20, VIEW_H);
+  ctx.fill();
+}
+
+function drawField() {
+  ctx.fillStyle = "#86b84f";
+  ctx.fillRect(0, 490, WORLD_W, VIEW_H - 490);
+  ctx.fillStyle = "#79a945";
+  for (let x = 0; x < WORLD_W; x += 200) ctx.fillRect(x, 490, 100, VIEW_H - 490);
+}
+
+function drawTree(x, y, size) {
+  ctx.fillStyle = "#7a5230";
+  ctx.fillRect(x - size * 0.09, y - size * 0.55, size * 0.18, size * 0.55);
+  oval(x, y - size * 0.75, size * 0.55, size * 0.35, "#3f7f3a");
+  oval(x - size * 0.25, y - size * 0.68, size * 0.32, size * 0.24, "#4a9144");
+  oval(x + size * 0.25, y - size * 0.82, size * 0.3, size * 0.22, "#56a04e");
+}
+
+function drawBarn(x, y) {
+  ctx.fillStyle = "#b5483a";
+  ctx.fillRect(x, y - 110, 180, 110);
+  ctx.fillStyle = "#6d3b30";
+  ctx.beginPath();
+  ctx.moveTo(x - 15, y - 110);
+  ctx.lineTo(x + 90, y - 180);
+  ctx.lineTo(x + 195, y - 110);
+  ctx.fill();
+  ctx.fillStyle = "#f1e3cf";
+  ctx.fillRect(x + 62, y - 72, 56, 72);
+  line(x + 62, y - 72, x + 118, y, "#b5483a", 5);
+  line(x + 118, y - 72, x + 62, y, "#b5483a", 5);
+}
+
+function drawFence() {
+  line(0, 556, WORLD_W, 556, "#c9a475", 7);
+  line(0, 578, WORLD_W, 578, "#c9a475", 7);
+  ctx.fillStyle = "#a98050";
+  for (let x = 5; x < WORLD_W; x += 90) ctx.fillRect(x, 540, 11, 56);
+  // Tall posts mark both ends of the farm
+  ctx.fillStyle = "#6f4a28";
+  ctx.fillRect(0, 440, 24, 190);
+  ctx.fillRect(WORLD_W - 24, 440, 24, 190);
+}
+
+function drawFarm() {
+  drawField();
+  drawBarn(170, 535);
+  oval(WORLD_W - 330, 525, 190, 22, "#5fa9cf");
+  for (let i = 0; i < 17; i++) {
+    const x = 460 + i * 145 + (i % 3) * 25;
+    if (x < WORLD_W - 540) drawTree(x, 530 + (i % 2) * 10, 100 + (i % 4) * 14);
+  }
+  drawFence();
+}
+
+// ---------- CLAYS, PIECES, RIFLE, CROSSHAIR ----------
+function drawClay(clay) {
+  const r = clay.type.size;
+  oval(clay.x, clay.y, r, r * 0.6, clay.type.dark);
+  oval(clay.x, clay.y - r * 0.08, r * 0.9, r * 0.48, clay.type.color);
+  ctx.strokeStyle = "rgba(255,255,255,0.65)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(clay.x, clay.y - r * 0.08, r * 0.55, r * 0.27, 0, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+function drawEffects() {
+  for (const p of pieces) {
+    ctx.save();
+    ctx.globalAlpha = clamp(p.life / 0.4, 0, 1);
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.spin);
+    ctx.fillStyle = p.color;
+    ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.7);
+    ctx.restore();
+  }
+  for (const puff of puffs) {
+    const grow = 1 - puff.life / 0.3;
+    ctx.globalAlpha = 1 - grow;
+    oval(puff.x, puff.y, 5 + grow * 12, 5 + grow * 12, "#ffffff");
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawRifle() {
+  const baseX = viewW / 2;
+  const baseY = VIEW_H + 60;
+  let angle = Math.atan2(mouse.y - baseY, mouse.x - baseX) + Math.PI / 2;
+  if (angle > Math.PI) angle -= Math.PI * 2;
+  angle = clamp(angle, -1.2, 1.2);
+
+  if (shot) {
+    const tipX = baseX + Math.sin(angle) * 215;
+    const tipY = baseY - Math.cos(angle) * 215;
+    line(tipX, tipY, shot.x - camX, shot.y, "rgba(255,255,255,0.8)", 3);
+  }
+
+  ctx.save();
+  ctx.translate(baseX, baseY);
+  ctx.rotate(angle);
+  ctx.lineCap = "round";
+  ctx.fillStyle = "#8a5a33";
+  ctx.fillRect(-14, -165, 28, 220);
+  ctx.fillStyle = "#6d4424";
+  ctx.fillRect(-4, -165, 8, 220);
+  line(0, -160, -36, -212, "#8a5a33", 14);
+  line(0, -160, 36, -212, "#8a5a33", 14);
+  const pouchY = shot ? -222 : -115;   // the band snaps forward on a shot
+  line(-36, -212, 0, pouchY, "#d9483b", 5);
+  line(36, -212, 0, pouchY, "#d9483b", 5);
+  oval(0, pouchY, 9, 7, "#3b2a1d");
+  ctx.restore();
+}
+
+function drawCrosshair() {
+  const x = mouse.x;
+  const y = mouse.y;
+  for (const style of [["#ffffff", 6], ["#1d1d1d", 2.5]]) {
+    ctx.strokeStyle = style[0];
+    ctx.lineWidth = style[1];
+    ctx.beginPath();
+    ctx.arc(x, y, 18, 0, Math.PI * 2);
+    ctx.stroke();
+    line(x - 28, y, x - 9, y, style[0], style[1]);
+    line(x + 9, y, x + 28, y, style[0], style[1]);
+    line(x, y - 28, x, y - 9, style[0], style[1]);
+    line(x, y + 9, x, y + 28, style[0], style[1]);
+  }
+  oval(x, y, 2.5, 2.5, "#e63b35");
+}
+
+// ---------- SCORE, TIMER, ROUND ----------
+function drawLabel(text, x, align) {
+  ctx.font = "bold 32px 'Trebuchet MS', Verdana, sans-serif";
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  const width = ctx.measureText(text).width + 32;
+  let left = x;
+  if (align === "center") left = x - width / 2;
+  if (align === "right") left = x - width;
+  ctx.fillStyle = "rgba(25, 50, 30, 0.75)";
+  ctx.fillRect(left, 16, width, 50);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(text, left + 16, 42);
+}
+
+function drawScoreboard() {
+  drawLabel("Round " + (round + 1), 16, "left");
+  drawLabel("Time " + Math.ceil(timeLeft), viewW / 2, "center");
+  drawLabel("Score " + score, viewW - 16, "right");
+}
+
+function drawBreakMessage() {
+  ctx.font = "bold 84px 'Trebuchet MS', Verdana, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineWidth = 12;
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#1d4a26";
+  ctx.fillStyle = "#ffffff";
+  const text = "Get ready for round " + (round + 2) + "!";
+  ctx.strokeText(text, viewW / 2, 300, viewW * 0.9);
+  ctx.fillText(text, viewW / 2, 300, viewW * 0.9);
+}
+
+function draw() {
+  const pixels = canvas.height / VIEW_H;
+  ctx.setTransform(pixels, 0, 0, pixels, 0, 0);
+  drawSky();
+  drawHills();
+
+  ctx.save();
+  ctx.translate(-camX, 0);
+  drawFarm();
+  for (const clay of clays) drawClay(clay);
+  drawEffects();
+  ctx.restore();
+
+  drawRifle();
+  if (state !== "hello" && state !== "start") drawScoreboard();
+  if (state === "break") drawBreakMessage();
+  if (state === "play" || state === "break") drawCrosshair();
+}
+
+// ---------- GAME LOOP (only one, started once) ----------
+function loop(time) {
+  const dt = Math.min((time - lastTime) / 1000, 0.05);
+  lastTime = time;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+resize();
+mouse.x = viewW / 2;
+camX = maxCam() / 2;         // start in the middle of the farm
+showPanel({ title: "Flying duck", message: "Welcome to the farm!", play: "Click to start" });
+requestAnimationFrame(function (time) {
+  lastTime = time;
+  requestAnimationFrame(loop);
+});
+</script>
+</body>
+</html>
